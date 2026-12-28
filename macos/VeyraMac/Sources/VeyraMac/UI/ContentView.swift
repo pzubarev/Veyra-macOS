@@ -4,6 +4,8 @@ import SwiftUI
 public struct ContentView: View {
     @ObservedObject public var vm: VeyraViewModel
     @State private var selectedTab: InspectorTab = .picture
+    @State private var showSavePreset = false
+    @State private var presetName = ""
 
     enum InspectorTab: String, CaseIterable, Identifiable {
         case source = "Source"
@@ -36,6 +38,12 @@ public struct ContentView: View {
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .frame(minWidth: 960, minHeight: 600)
+        .alert("Save Current Preset", isPresented: $showSavePreset) {
+            TextField("Preset name", text: $presetName)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") { vm.saveCurrentPreset(named: presetName) }
+                .disabled(presetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
     }
 
     // MARK: - Top Control Strip
@@ -92,6 +100,14 @@ public struct ContentView: View {
                 Divider()
                 Button("Original (Passthrough)") {
                     vm.applyPreset(.passthrough, name: "Original")
+                }
+                Divider()
+                ForEach(vm.customPresets.keys.sorted(), id: \.self) { name in
+                    Button(name) { vm.applyCustomPreset(named: name) }
+                }
+                Button("Save Current Preset…") {
+                    presetName = ""
+                    showSavePreset = true
                 }
             }
             .frame(width: 100)
@@ -354,6 +370,9 @@ public struct ContentView: View {
             }
             Toggle("Full Range (0–255)", isOn: $vm.settings.fullRange)
             LabeledContent("Negotiated", value: vm.captureFormat)
+            Toggle("Keep display awake during live preview", isOn: $vm.keepDisplayAwake)
+                .toggleStyle(.checkbox)
+                .help("Prevents idle display sleep while receiving live capture frames.")
             Toggle("Xbox 60→30 Cadence Dedup", isOn: $vm.settings.deduplicate60To30)
             Text("Only needed for Frame Gen: removes repeated frames from 30fps Xbox games sent over 60Hz HDMI. Off = every captured frame is shown immediately.")
                 .font(.caption2)

@@ -24,11 +24,20 @@ public final class VeyraViewModel: ObservableObject {
             if cinemaMode { pointerActivity() } else { floatingBarHideTask?.cancel(); floatingBarVisible = true }
         }
     }
-    @Published public var isPaused: Bool = false
+    @Published public var keepDisplayAwake = UserDefaults.standard.bool(forKey: "keepDisplayAwake") {
+        didSet {
+            UserDefaults.standard.set(keepDisplayAwake, forKey: "keepDisplayAwake")
+            captureManager.setKeepDisplayAwake(keepDisplayAwake && !isPaused)
+        }
+    }
+    @Published public var isPaused: Bool = false {
+        didSet { captureManager.setKeepDisplayAwake(keepDisplayAwake && !isPaused) }
+    }
     @Published public var telemetry = PipelineTelemetry()
     @Published public var statusMessage: String = "Initializing…"
     @Published public var lutError: String?
     @Published public var toastMessage: String?
+    @Published private(set) var customPresets = VeyraViewModel.loadCustomPresets()
 
     @Published public var videoDevices: [CaptureDeviceInfo] = []
     @Published public var selectedVideoDeviceID: String = ""
@@ -88,6 +97,7 @@ public final class VeyraViewModel: ObservableObject {
             }
         }
 
+        captureManager.setKeepDisplayAwake(keepDisplayAwake)
         refreshDevicesAndStart()
     }
 
@@ -115,6 +125,7 @@ public final class VeyraViewModel: ObservableObject {
             startSelectedCapture()
         } else {
             sourceKind = .testPattern
+            captureManager.stopCapture()
             engine?.setSourceKind(.testPattern)
             statusMessage = "30fps Test Pattern (plug in capture card & click Refresh)"
         }
@@ -159,7 +170,7 @@ public final class VeyraViewModel: ObservableObject {
 
         AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
             Task { @MainActor in
-                guard let self = self else { return }
+                guard let self, self.sourceKind == .captureCard else { return }
                 if !granted {
                     self.statusMessage = "Camera permission denied — allow Veyra in System Settings → Privacy"
                     return
@@ -241,6 +252,42 @@ public final class VeyraViewModel: ObservableObject {
             next.lutStrength = settings.lutStrength
         }
         settings = next
+        showToast("Preset applied: \(name)")
+    }
+}
+
+extension VeyraViewModel {
+    func saveCurrentPreset(named name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        guard customPresets[name] == nil else {
+            showToast("A custom preset named \(name) already exists")
+            return
+        }
+        var presets = customPresets
+        presets[name] = settings
+        do {
+            try Self.writeCustomPresets(presets)
+            customPresets = presets
+            showToast("Preset saved: \(name)")
+        } catch {
+            showToast("Could not save preset: \(error.localizedDescription)")
+        }
+    }
+
+    nonisolated static func loadCustomPresets(from defaults: UserDefaults = .standard) -> [String: EnhancementSettings] {
+        guard let data = defaults.data(forKey: "customPresets") else { return [:] }
+        return (try? JSONDecoder().decode([String: EnhancementSettings].self, from: data)) ?? [:]
+    }
+
+    nonisolated static func writeCustomPresets(_ presets: [String: EnhancementSettings],
+                                               to defaults: UserDefaults = .standard) throws {
+        defaults.set(try JSONEncoder().encode(presets), forKey: "customPresets")
+    }
+
+    func applyCustomPreset(named name: String) {
+        guard let preset = customPresets[name] else { return }
+        settings = preset
         showToast("Preset applied: \(name)")
     }
 

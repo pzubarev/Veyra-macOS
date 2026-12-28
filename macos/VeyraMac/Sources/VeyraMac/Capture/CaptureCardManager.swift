@@ -5,6 +5,7 @@ import Foundation
 import AVFoundation
 import CoreMedia
 import CoreVideo
+import IOKit.pwr_mgt
 
 public struct CaptureDeviceInfo: Identifiable, Hashable {
     public let id: String
@@ -25,6 +26,11 @@ public final class CaptureCardManager: NSObject, AVCaptureVideoDataOutputSampleB
     private let videoQueue = DispatchQueue(label: "com.veyra.capture.video", qos: .userInteractive)
     private var currentInput: AVCaptureDeviceInput?
     private var videoOutput: AVCaptureVideoDataOutput?
+    // Accessed on videoQueue once capture starts.
+    private var keepDisplayAwake = false
+    private var displayAssertion: IOPMAssertionID = 0
+    private var displayIdleTimer: DispatchSourceTimer?
+    private var lastLiveFrame: DispatchTime = .now()
 
     // Local Video File playback
     private var player: AVPlayer?
@@ -40,6 +46,60 @@ public final class CaptureCardManager: NSObject, AVCaptureVideoDataOutputSampleB
 
     public override init() {
         super.init()
+    }
+
+    deinit {
+        releaseDisplayAssertion()
+    }
+
+    func setKeepDisplayAwake(_ enabled: Bool) {
+        videoQueue.async { [weak self] in
+            guard let self else { return }
+            self.keepDisplayAwake = enabled
+            if !enabled { self.releaseDisplayAssertion() }
+        }
+    }
+
+    private func noteLiveFrame() {
+        guard keepDisplayAwake else { return }
+        lastLiveFrame = .now()
+        guard displayIdleTimer == nil else { return }
+
+        let result = IOPMAssertionCreateWithName(
+            kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
+            IOPMAssertionLevel(kIOPMAssertionLevelOn),
+            "Veyra live capture" as CFString,
+            &displayAssertion
+        )
+        if result != kIOReturnSuccess {
+            displayAssertion = 0
+            NSLog("[Veyra] Could not keep the display awake: %d", result)
+        }
+
+        // Capture may stop delivering frames without explicitly stopping the session.
+        let timer = DispatchSource.makeTimerSource(queue: videoQueue)
+        let idleInterval = DispatchTimeInterval.seconds(2)
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            let deadline = self.lastLiveFrame + idleInterval
+            if deadline <= .now() {
+                self.releaseDisplayAssertion()
+            } else {
+                self.displayIdleTimer?.schedule(deadline: deadline)
+            }
+        }
+        displayIdleTimer = timer
+        timer.schedule(deadline: lastLiveFrame + idleInterval)
+        timer.resume()
+    }
+
+    private func releaseDisplayAssertion() {
+        displayIdleTimer?.cancel()
+        displayIdleTimer = nil
+        if displayAssertion != 0 {
+            IOPMAssertionRelease(displayAssertion)
+            displayAssertion = 0
+        }
     }
 
     public func discoverVideoDevices() -> [CaptureDeviceInfo] {
@@ -97,6 +157,7 @@ public final class CaptureCardManager: NSObject, AVCaptureVideoDataOutputSampleB
     }
 
     private func startCaptureLocked(deviceID: String, width: Int32, height: Int32, fps: Double) {
+        releaseDisplayAssertion()
         if session.isRunning {
             session.stopRunning()
         }
@@ -217,14 +278,15 @@ public final class CaptureCardManager: NSObject, AVCaptureVideoDataOutputSampleB
         return score
     }
 
-    static func fourCC(_ v: FourCharCode) -> String {
-        let bytes = [UInt8((v >> 24) & 0xff), UInt8((v >> 16) & 0xff), UInt8((v >> 8) & 0xff), UInt8(v & 0xff)]
-        return String(bytes: bytes, encoding: .ascii) ?? "\(v)"
+    static func fourCC(_ code: FourCharCode) -> String {
+        let bytes = [UInt8((code >> 24) & 0xff), UInt8((code >> 16) & 0xff), UInt8((code >> 8) & 0xff), UInt8(code & 0xff)]
+        return String(bytes: bytes, encoding: .ascii) ?? "\(code)"
     }
 
     public func stopCapture() {
         videoQueue.async { [weak self] in
             guard let self = self else { return }
+            self.releaseDisplayAssertion()
             if self.session.isRunning {
                 self.session.stopRunning()
             }
@@ -237,6 +299,7 @@ public final class CaptureCardManager: NSObject, AVCaptureVideoDataOutputSampleB
         from connection: AVCaptureConnection
     ) {
         guard let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        if session.isRunning && output === videoOutput { noteLiveFrame() }
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         onFrame?(pb, pts)
     }

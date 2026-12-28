@@ -336,6 +336,22 @@ final class VeyraCoreTests: XCTestCase {
         XCTAssertEqual(bad.sanitized().exposure, 0); XCTAssertEqual(bad.sanitized().contrast, 2)
     }
 
+    func testNamedPresetsPersistIndependently() throws {
+        let suite = "veyra-preset-tests-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertTrue(VeyraViewModel.loadCustomPresets(from: defaults).isEmpty)
+
+        var play = EnhancementSettings.defaultStartup
+        play.lutPath = "/tmp/play.cube"
+        play.aspectMode = .fillCrop
+        let presets = ["Elgato Play": play, "Elgato Record": EnhancementSettings.passthrough]
+        try VeyraViewModel.writeCustomPresets(presets, to: defaults)
+
+        let reopened = try XCTUnwrap(UserDefaults(suiteName: suite))
+        XCTAssertEqual(VeyraViewModel.loadCustomPresets(from: reopened), presets)
+    }
+
     func testDefaultPresetIsPureUpscaler() {
         let d = EnhancementSettings.defaultStartup
         XCTAssertTrue(d.masterEnabled)
